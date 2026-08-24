@@ -1,0 +1,18 @@
+/* OpenWebUI custom.css — host copy, applied via: docker cp into
+   /app/backend/open_webui/static/custom.css
+   NOTE: 0.11.0 resets this file to empty on EVERY container restart — re-apply
+   after any restart (see repo customization openwebui-update-guide). */
+
+/* Generated-file tile BELOW the assistant message text (2026-08-14)
+   The chat bubble (ResponseMessage) renders the attachments block ABOVE the
+   text. Making the inner wrapper a flex column and pushing the file tile
+   (the .my-1 div with no id — embeds have an id, so they are left alone)
+   to order 2 puts it after the #response-content-container text block.
+   Click-to-download behavior is unchanged. */
+div:has(> #response-content-container) {
+  display: flex;
+  flex-direction: column;
+}
+div:has(> #response-content-container) > div.my-1:not([id]) {
+  order: 2 !important;
+}

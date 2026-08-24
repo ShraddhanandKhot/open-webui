@@ -1854,6 +1854,7 @@ async def sync_knowledge_diff(
 
     # Index existing files by (path, filename) → {file_id, checksum}
     indexed_files: dict[tuple[str, str], dict] = {}
+    indexed_by_content: dict[tuple[str, str], str] = {}  # (filename, file_hash) → file_id
     for file_model, directory_id in knowledge_files:
         file_path = directory_path_by_id.get(directory_id, '') if directory_id else ''
         stored_checksum = (file_model.meta or {}).get('file_hash')
@@ -1861,6 +1862,10 @@ async def sync_knowledge_diff(
             'file_id': file_model.id,
             'checksum': stored_checksum,
         }
+        if stored_checksum:
+            indexed_by_content.setdefault(
+                (file_model.filename, stored_checksum), file_model.id
+            )
 
     # ── Diff files ──
     added: list[dict] = []
@@ -1874,7 +1879,14 @@ async def sync_knowledge_diff(
         manifest_keys.add(key)
 
         if key not in indexed_files:
-            added.append({'filename': entry.filename, 'path': entry.path})
+            # Fallback: a file already in the KB whose directory_id is NULL gets
+            # indexed under path='' → (path, filename) key mismatch. If the same
+            # filename + content hash exists anywhere in the KB, it's the same
+            # file → count as unchanged, not "added".
+            if (entry.filename, entry.checksum) in indexed_by_content:
+                unmodified_count += 1
+            else:
+                added.append({'filename': entry.filename, 'path': entry.path})
         elif indexed_files[key]['checksum'] != entry.checksum:
             modified.append(
                 {

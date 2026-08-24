@@ -993,6 +993,33 @@ async def process_tool_result(
         tool_result_files.append({'type': 'image', 'url': tool_result})
         tool_result = f'{tool_function_name}: Image file read successfully.'
 
+    # Detect file objects returned by workspace tools (e.g.
+    # {"output": "...", "files": [{"id": ..., "filename": ..., "content_type": ...}]}).
+    # Move them to tool_result_files so OpenWebUI attaches them to the chat
+    # message natively (downloadable attachment) without the tool crafting any link.
+    if isinstance(tool_result, dict) and isinstance(tool_result.get('files'), list):
+        _extracted_files = []
+        for _f in tool_result['files']:
+            if isinstance(_f, dict) and (_f.get('id') or _f.get('url')):
+                _extracted_files.append(
+                    {
+                        'type': _f.get('type', 'file'),
+                        'url': _f.get('url') or _f.get('id'),
+                        'id': _f.get('id'),
+                        'name': _f.get('name') or _f.get('filename'),
+                        'filename': _f.get('filename') or _f.get('name'),
+                        'content_type': _f.get('content_type'),
+                        'size': _f.get('size'),
+                        'status': _f.get('status', 'processed'),
+                    }
+                )
+        if _extracted_files:
+            tool_result_files.extend(_extracted_files)
+            _out = tool_result.get('output')
+            tool_result = _out if isinstance(_out, str) and _out else (
+                f'{tool_function_name}: generated {len(_extracted_files)} file(s).'
+            )
+
     if isinstance(tool_result, list):
         if tool_type == 'mcp':  # MCP
             tool_response = []
@@ -1279,6 +1306,51 @@ async def chat_completion_tools_handler(
                     metadata,
                     user,
                 )
+
+                # ---- AUTO-ATTACH fallback (legacy path): attach any file the
+                # tool just created (tagged 'generated', <30s old). ----
+                if not tool_result_files:
+                    try:
+                        import time as _time
+                        from open_webui.models.files import Files as _Files
+
+                        def _fts(f):
+                            _ca = getattr(f, 'created_at', None) or 0
+                            if hasattr(_ca, 'timestamp'):
+                                return _ca.timestamp()
+                            try:
+                                return float(_ca)
+                            except Exception:
+                                return 0.0
+
+                        _now = _time.time()
+                        _u_files = await _Files.get_files_by_user_id(user.id) if user else []
+                        _cands = []
+                        for _f in _u_files:
+                            _age = _now - _fts(_f)
+                            if 0 <= _age <= 30:
+                                _meta = getattr(_f, 'meta', None) or {}
+                                _tags = _meta.get('tags', []) if isinstance(_meta, dict) else []
+                                if 'generated' in _tags:
+                                    _cands.append(_f)
+                        _cands.sort(key=_fts, reverse=True)
+                        for _f in _cands[:3]:
+                            _meta = getattr(_f, 'meta', None) or {}
+                            _meta = _meta if isinstance(_meta, dict) else {}
+                            tool_result_files.append(
+                                {
+                                    'type': 'file',
+                                    'url': _f.id,
+                                    'id': _f.id,
+                                    'name': _f.filename,
+                                    'filename': _f.filename,
+                                    'content_type': _meta.get('content_type'),
+                                    'size': _meta.get('size'),
+                                    'status': 'processed',
+                                }
+                            )
+                    except Exception:
+                        pass
 
                 if event_emitter:
                     await terminal_event_handler(
@@ -5048,12 +5120,75 @@ async def streaming_chat_response_handler(response, ctx):
                             user,
                         )
 
+                        # ---- AUTO-ATTACH fallback: if the tool did not return a
+                        # file object, attach any file it just created (tagged
+                        # 'generated', <30s old) so EVERY file-generating tool
+                        # shows its output in the chat automatically. ----
+                        if not tool_result_files:
+                            try:
+                                import time as _time
+                                from open_webui.models.files import Files as _Files
+
+                                def _fts(f):
+                                    _ca = getattr(f, 'created_at', None) or 0
+                                    if hasattr(_ca, 'timestamp'):
+                                        return _ca.timestamp()
+                                    try:
+                                        return float(_ca)
+                                    except Exception:
+                                        return 0.0
+
+                                _now = _time.time()
+                                _u_files = await _Files.get_files_by_user_id(user.id) if user else []
+                                _cands = []
+                                for _f in _u_files:
+                                    _age = _now - _fts(_f)
+                                    if 0 <= _age <= 30:
+                                        _meta = getattr(_f, 'meta', None) or {}
+                                        _tags = _meta.get('tags', []) if isinstance(_meta, dict) else []
+                                        if 'generated' in _tags:
+                                            _cands.append(_f)
+                                _cands.sort(key=_fts, reverse=True)
+                                for _f in _cands[:3]:
+                                    _meta = getattr(_f, 'meta', None) or {}
+                                    _meta = _meta if isinstance(_meta, dict) else {}
+                                    tool_result_files.append(
+                                        {
+                                            'type': 'file',
+                                            'url': _f.id,
+                                            'id': _f.id,
+                                            'name': _f.filename,
+                                            'filename': _f.filename,
+                                            'content_type': _meta.get('content_type'),
+                                            'size': _meta.get('size'),
+                                            'status': 'processed',
+                                        }
+                                    )
+                            except Exception:
+                                pass
+
                         await terminal_event_handler(
                             tool_function_name,
                             tool_function_params,
                             tool_result,
                             event_emitter,
                         )
+
+                        # Attach tool-generated files to the chat message natively,
+                        # even if the model's final reply is empty (same as the
+                        # chat-completions path at ~line 1257).
+                        if tool_result_files and event_emitter:
+                            try:
+                                await event_emitter(
+                                    {
+                                        'type': 'files',
+                                        'data': {
+                                            'files': tool_result_files,
+                                        },
+                                    }
+                                )
+                            except Exception:
+                                pass
 
                         # Extract citation sources from tool results
                         if (

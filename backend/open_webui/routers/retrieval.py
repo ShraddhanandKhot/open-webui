@@ -1931,21 +1931,54 @@ async def process_file(
                         'file_name': file.filename,
                         'file_content_type': file.meta.get('content_type'),
                     }
-                    docs = await loader.aload(file.filename, file.meta.get('content_type'), file_path)
+                    # === AnyDoc Markdown pipeline hook (filtration + conversion) ===
+                    anydoc_markdown = None
+                    try:
+                        import sys as _anydoc_sys
+                        _anydoc_dir = '/app/backend/data/anydoc_py'
+                        if _anydoc_dir not in _anydoc_sys.path:
+                            _anydoc_sys.path.insert(0, _anydoc_dir)
+                        from anydoc_pipeline_hook import convert_file_to_markdown
 
-                    docs = [
-                        Document(
-                            page_content=doc.page_content,
-                            metadata={
-                                **filter_metadata(doc.metadata),
-                                'name': file.filename,
-                                'created_by': file.user_id,
-                                'file_id': file.id,
-                                'source': file.filename,
-                            },
+                        anydoc_markdown = await asyncio.to_thread(
+                            convert_file_to_markdown, file_path, file.filename
                         )
-                        for doc in docs
-                    ]
+                    except Exception as _anydoc_err:
+                        log.warning('AnyDoc pipeline hook error for %s: %s', file.filename, _anydoc_err)
+                        anydoc_markdown = None
+
+                    if anydoc_markdown:
+                        log.info('AnyDoc: converted %s to markdown (%d chars)', file.filename, len(anydoc_markdown))
+                        docs = [
+                            Document(
+                                page_content=anydoc_markdown,
+                                metadata={
+                                    **filter_metadata(dict(file.meta or {})),
+                                    'name': file.filename,
+                                    'created_by': file.user_id,
+                                    'file_id': file.id,
+                                    'source': file.filename,
+                                    'anydoc_pipeline': True,
+                                },
+                            )
+                        ]
+                    else:
+                        docs = await loader.aload(file.filename, file.meta.get('content_type'), file_path)
+
+                        docs = [
+                            Document(
+                                page_content=doc.page_content,
+                                metadata={
+                                    **filter_metadata(doc.metadata),
+                                    'name': file.filename,
+                                    'created_by': file.user_id,
+                                    'file_id': file.id,
+                                    'source': file.filename,
+                                },
+                            )
+                            for doc in docs
+                        ]
+                    # === AnyDoc hook end ===
                 else:
                     docs = [
                         Document(

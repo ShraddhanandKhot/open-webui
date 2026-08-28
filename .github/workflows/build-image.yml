@@ -44,7 +44,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             # pin tag users can rely on (bump when syncing a new upstream release)
-            type=raw,value=v0.11.0-custom,priority=1000
+            type=raw,value=v0.11.1-custom,priority=1000
             # always points to the newest build of this branch
             type=raw,value=latest,priority=900
             # branch-name tag (spryntworks-v0.11) so the branch is visible in the image address
